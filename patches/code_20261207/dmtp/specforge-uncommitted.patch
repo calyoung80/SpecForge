@@ -1,0 +1,182 @@
+diff --git a/specforge/algorithms/builtin.py b/specforge/algorithms/builtin.py
+index af8835b..7091fdf 100644
+--- a/specforge/algorithms/builtin.py
++++ b/specforge/algorithms/builtin.py
+@@ -4,6 +4,7 @@ from __future__ import annotations
+ 
+ from specforge.algorithms.dflash.providers import create_registration as dflash
+ from specforge.algorithms.dmtp.providers import create_registration as dmtp
++from specforge.algorithms.dmtp.providers2 import create_registration as dmtp2
+ from specforge.algorithms.domino.providers import create_registration as domino
+ from specforge.algorithms.dspark.providers import create_registration as dspark
+ from specforge.algorithms.dspine.providers import create_registration as dspine
+@@ -17,7 +18,7 @@ def builtin_algorithm_registry() -> AlgorithmRegistry:
+     """Return a fresh immutable catalog without module-level mutation."""
+ 
+     return AlgorithmRegistry(
+-        (eagle3(), peagle(), dflash(), domino(), dspark(), dspine(), mtp(), dmtp())
++        (eagle3(), peagle(), dflash(), domino(), dspark(), dspine(), mtp(), dmtp(), dmtp2())
+     )
+ 
+ 
+diff --git a/specforge/algorithms/common/dflash_family_model.py b/specforge/algorithms/common/dflash_family_model.py
+index 6955faa..651dde3 100644
+--- a/specforge/algorithms/common/dflash_family_model.py
++++ b/specforge/algorithms/common/dflash_family_model.py
+@@ -1339,7 +1339,14 @@ class OnlineDFlashModel(nn.Module):
+         weight_mask = weight_mask * valid_label_mask.float()
+ 
+         pos_in_block = torch.arange(self.block_size, device=device).view(1, 1, -1)
+-        weight_mask = weight_mask * (pos_in_block > 0).float()
++        # min_supervised_position: 0 for the stock family (only the anchor
++        # slot is excluded); OnlineDMTP2Model sets 1 so the known T1 input
++        # slot carries no loss while the chain metrics keep it supervised.
++        min_supervised = int(getattr(self, "min_supervised_position", 0))
++        weight_mask = weight_mask * (pos_in_block > min_supervised).float()
++        metric_weight_mask = weight_mask
++        if min_supervised > 0:
++            metric_weight_mask = metric_weight_mask * (pos_in_block > 0).float()
+ 
+         original_loss_mask_gathered = torch.gather(
+             loss_mask.unsqueeze(1).expand(-1, anchor_positions.size(1), -1),
+@@ -1382,7 +1389,7 @@ class OnlineDFlashModel(nn.Module):
+                     ),
+                     hidden_4d.detach(),
+                     target_ids,
+-                    weight_mask,
++                    metric_weight_mask,
+                     predecessor_ids,
+                     aligned_target_hidden,
+                     sequence_anchor_scale,
+diff --git a/specforge/algorithms/dmtp/data.py b/specforge/algorithms/dmtp/data.py
+index 3c07918..0adf6f4 100644
+--- a/specforge/algorithms/dmtp/data.py
++++ b/specforge/algorithms/dmtp/data.py
+@@ -16,8 +16,8 @@ def normalize(raw, max_len):
+     import torch
+ 
+     version = raw.get("mtp_hidden_version")
+-    if not torch.is_tensor(version) or version.numel() != 1 or version.item() != 1:
+-        raise ValueError("offline DMTP features require mtp_hidden_version=1")
++    if not torch.is_tensor(version) or version.numel() not in (1, 2) or version.item() not in (1, 2):
++        raise ValueError("offline DMTP features require mtp_hidden_version in (1,2)")
+     result = normalize_offline_sample(raw, max_len)
+     result["mtp_hidden"] = _normalize_hidden_states(
+         raw, "mtp_hidden", max_len, description="DMTP mtp_hidden"
+diff --git a/specforge/algorithms/dmtp/providers.py b/specforge/algorithms/dmtp/providers.py
+index 54f8e21..b01452e 100644
+--- a/specforge/algorithms/dmtp/providers.py
++++ b/specforge/algorithms/dmtp/providers.py
+@@ -81,7 +81,7 @@ def create_registration():
+         feature_contracts=contracts,
+         draft=replace(
+             base.draft,
+-            compatible_architectures={ARCHITECTURE},
++            compatible_architectures={ARCHITECTURE, "DMTPResidualDraftModel"},
+             default_architecture=ARCHITECTURE,
+         ),
+     )
+@@ -97,7 +97,7 @@ def create_registration():
+             draft_config=replace(
+                 providers.model.draft_config,
+                 architecture=ARCHITECTURE,
+-                compatible_architectures={ARCHITECTURE},
++                compatible_architectures={ARCHITECTURE, "DMTPResidualDraftModel"},
+                 expected_auto_map_model="dmtp.DMTPDraftModel",
+             ),
+         ),
+diff --git a/specforge/algorithms/model_providers.py b/specforge/algorithms/model_providers.py
+index 3d0b95c..e767cd4 100644
+--- a/specforge/algorithms/model_providers.py
++++ b/specforge/algorithms/model_providers.py
+@@ -360,6 +360,39 @@ def _build_dflash_family_model(
+         dtype=_torch_dtype(cfg),
+         trust_remote_code=cfg.model.trust_remote_code,
+     )
++    # --- rundfix (2026-12-03): mask-row revival + conditioner saddle escape ---
++    import os as _rf_os
++    import logging as _rf_logging
++    import torch as _rf_torch
++    _rf_log = _rf_logging.getLogger(__name__)
++    _rf_init_from = _rf_os.environ.get("DMTP_MASK_ROW_INIT_FROM", "")
++    with _rf_torch.no_grad():
++        _rf_row = target_parts.embed_tokens.weight[mask_token_id]
++        _rf_norm = float(_rf_row.float().norm())
++        if _rf_init_from:
++            if _rf_norm < 0.05:
++                _rf_src = target_parts.embed_tokens.weight[int(_rf_init_from)]
++                _rf_row.copy_(_rf_src)
++                _rf_log.info("[rundfix] mask-row id=%d revived from id=%d (norm %.4f -> %.4f)",
++                             mask_token_id, int(_rf_init_from), _rf_norm,
++                             float(_rf_src.float().norm()))
++            else:
++                _rf_log.info("[rundfix] mask-row id=%d already live (norm %.4f), keeping",
++                             mask_token_id, _rf_norm)
++            target_parts.embed_tokens.weight.requires_grad_(True)
++            def _rundfix_mask_row_grad(grad, _mid=int(mask_token_id)):
++                masked = _rf_torch.zeros_like(grad)
++                masked[_mid] = grad[_mid]
++                return masked
++            target_parts.embed_tokens.weight.register_hook(_rundfix_mask_row_grad)
++        elif _rf_norm < 0.05:
++            _rf_log.warning("[rundfix] mask-row id=%d is dead (norm %.4f); set DMTP_MASK_ROW_INIT_FROM to revive",
++                            mask_token_id, _rf_norm)
++    _rf_cond = getattr(draft_model, "mtp_prefix_conditioner", None)
++    _rf_down_w = getattr(getattr(_rf_cond, "down", None), "weight", None)
++    if _rf_down_w is not None and float(_rf_down_w.abs().sum()) == 0.0:
++        _rf_torch.nn.init.normal_(_rf_down_w, std=0.02)
++        _rf_log.info("[rundfix] conditioner.down re-init ~N(0,0.02^2) saddle escape; up stays zero")
+     common = {
+         "draft_model": draft_model,
+         "target_lm_head": target_parts.lm_head,
+diff --git a/specforge/modeling/draft/__init__.py b/specforge/modeling/draft/__init__.py
+index 59fbcff..4a42d69 100644
+--- a/specforge/modeling/draft/__init__.py
++++ b/specforge/modeling/draft/__init__.py
+@@ -7,6 +7,8 @@ from .dflash import (
+ )
+ from .dflash2 import DFlash2DraftModel
+ from .dmtp import DMTPDraftModel
++from .dmtp_residual import DMTPResidualDraftModel
++from .dmtp2_residual import DMTP2ResidualDraftModel
+ from .domino import DominoDraftModel
+ from .dspark import DSparkDraftModel
+ from .dspine import DSpineDraftModel
+@@ -20,6 +22,7 @@ __all__ = [
+     "DFlashDraftModel",
+     "DFlash2DraftModel",
+     "DMTPDraftModel",
++    "DMTPResidualDraftModel",
+     "DominoDraftModel",
+     "DSparkDraftModel",
+     "DSpineDraftModel",
+diff --git a/specforge/runtime/data_plane/feature_store.py b/specforge/runtime/data_plane/feature_store.py
+index 372cc96..63d1e7c 100644
+--- a/specforge/runtime/data_plane/feature_store.py
++++ b/specforge/runtime/data_plane/feature_store.py
+@@ -280,7 +280,10 @@ def load_feature_file(path: str) -> Dict[str, torch.Tensor]:
+     if path.endswith(".gz"):
+         with gzip.open(path, "rb") as f:
+             return torch.load(io.BytesIO(f.read()), weights_only=False)
+-    return torch.load(path, weights_only=False, mmap=True)
++    try:
++        return torch.load(path, weights_only=False, mmap=False)
++    except Exception as e:
++        raise RuntimeError(f"load_feature_file failed: {path!r}: {e!r}") from e
+ 
+ 
+ class LocalFeatureStore(FeatureStore):
+diff --git a/specforge/training/assembly.py b/specforge/training/assembly.py
+index cd82c7b..1a0d534 100644
+--- a/specforge/training/assembly.py
++++ b/specforge/training/assembly.py
+@@ -117,7 +117,8 @@ def _load_draft(cfg: Config, algorithm: AlgorithmRegistration):
+     draft_config = resolve_draft_config(cfg, provider=provider.draft_config)
+     draft_model = provider.build_draft(cfg, draft_config)
+     architecture = provider.draft_config.architecture
+-    expected_type = resolve_draft(architecture)
++    compatible = provider.draft_config.compatible_architectures or {architecture}
++    expected_type = tuple(resolve_draft(a) for a in compatible)
+     if not isinstance(draft_model, expected_type):
+         raise ValueError(
+             f"training.strategy={algorithm.name!r} requires {architecture}, but "
