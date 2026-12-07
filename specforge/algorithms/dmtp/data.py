@@ -16,8 +16,8 @@ def normalize(raw, max_len):
     import torch
 
     version = raw.get("mtp_hidden_version")
-    if not torch.is_tensor(version) or version.numel() != 1 or version.item() != 1:
-        raise ValueError("offline DMTP features require mtp_hidden_version=1")
+    if not torch.is_tensor(version) or version.numel() not in (1, 2) or version.item() not in (1, 2):
+        raise ValueError("offline DMTP features require mtp_hidden_version in (1,2)")
     result = normalize_offline_sample(raw, max_len)
     result["mtp_hidden"] = _normalize_hidden_states(
         raw, "mtp_hidden", max_len, description="DMTP mtp_hidden"

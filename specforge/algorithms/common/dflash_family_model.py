@@ -1339,7 +1339,14 @@ class OnlineDFlashModel(nn.Module):
         weight_mask = weight_mask * valid_label_mask.float()
 
         pos_in_block = torch.arange(self.block_size, device=device).view(1, 1, -1)
-        weight_mask = weight_mask * (pos_in_block > 0).float()
+        # min_supervised_position: 0 for the stock family (only the anchor
+        # slot is excluded); OnlineDMTP2Model sets 1 so the known T1 input
+        # slot carries no loss while the chain metrics keep it supervised.
+        min_supervised = int(getattr(self, "min_supervised_position", 0))
+        weight_mask = weight_mask * (pos_in_block > min_supervised).float()
+        metric_weight_mask = weight_mask
+        if min_supervised > 0:
+            metric_weight_mask = metric_weight_mask * (pos_in_block > 0).float()
 
         original_loss_mask_gathered = torch.gather(
             loss_mask.unsqueeze(1).expand(-1, anchor_positions.size(1), -1),
@@ -1382,7 +1389,7 @@ class OnlineDFlashModel(nn.Module):
                     ),
                     hidden_4d.detach(),
                     target_ids,
-                    weight_mask,
+                    metric_weight_mask,
                     predecessor_ids,
                     aligned_target_hidden,
                     sequence_anchor_scale,

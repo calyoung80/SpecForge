@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from specforge.algorithms.dflash.providers import create_registration as dflash
 from specforge.algorithms.dmtp.providers import create_registration as dmtp
+from specforge.algorithms.dmtp.providers2 import create_registration as dmtp2
 from specforge.algorithms.domino.providers import create_registration as domino
 from specforge.algorithms.dspark.providers import create_registration as dspark
 from specforge.algorithms.dspine.providers import create_registration as dspine
@@ -17,7 +18,7 @@ def builtin_algorithm_registry() -> AlgorithmRegistry:
     """Return a fresh immutable catalog without module-level mutation."""
 
     return AlgorithmRegistry(
-        (eagle3(), peagle(), dflash(), domino(), dspark(), dspine(), mtp(), dmtp())
+        (eagle3(), peagle(), dflash(), domino(), dspark(), dspine(), mtp(), dmtp(), dmtp2())
     )
 
 

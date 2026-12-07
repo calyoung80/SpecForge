@@ -280,7 +280,10 @@ def load_feature_file(path: str) -> Dict[str, torch.Tensor]:
     if path.endswith(".gz"):
         with gzip.open(path, "rb") as f:
             return torch.load(io.BytesIO(f.read()), weights_only=False)
-    return torch.load(path, weights_only=False, mmap=True)
+    try:
+        return torch.load(path, weights_only=False, mmap=False)
+    except Exception as e:
+        raise RuntimeError(f"load_feature_file failed: {path!r}: {e!r}") from e
 
 
 class LocalFeatureStore(FeatureStore):

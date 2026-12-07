@@ -117,7 +117,8 @@ def _load_draft(cfg: Config, algorithm: AlgorithmRegistration):
     draft_config = resolve_draft_config(cfg, provider=provider.draft_config)
     draft_model = provider.build_draft(cfg, draft_config)
     architecture = provider.draft_config.architecture
-    expected_type = resolve_draft(architecture)
+    compatible = provider.draft_config.compatible_architectures or {architecture}
+    expected_type = tuple(resolve_draft(a) for a in compatible)
     if not isinstance(draft_model, expected_type):
         raise ValueError(
             f"training.strategy={algorithm.name!r} requires {architecture}, but "

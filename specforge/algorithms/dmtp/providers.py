@@ -81,7 +81,7 @@ def create_registration():
         feature_contracts=contracts,
         draft=replace(
             base.draft,
-            compatible_architectures={ARCHITECTURE},
+            compatible_architectures={ARCHITECTURE, "DMTPResidualDraftModel"},
             default_architecture=ARCHITECTURE,
         ),
     )
@@ -97,7 +97,7 @@ def create_registration():
             draft_config=replace(
                 providers.model.draft_config,
                 architecture=ARCHITECTURE,
-                compatible_architectures={ARCHITECTURE},
+                compatible_architectures={ARCHITECTURE, "DMTPResidualDraftModel"},
                 expected_auto_map_model="dmtp.DMTPDraftModel",
             ),
         ),

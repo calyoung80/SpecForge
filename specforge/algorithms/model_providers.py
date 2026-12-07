@@ -360,6 +360,39 @@ def _build_dflash_family_model(
         dtype=_torch_dtype(cfg),
         trust_remote_code=cfg.model.trust_remote_code,
     )
+    # --- rundfix (2026-12-03): mask-row revival + conditioner saddle escape ---
+    import os as _rf_os
+    import logging as _rf_logging
+    import torch as _rf_torch
+    _rf_log = _rf_logging.getLogger(__name__)
+    _rf_init_from = _rf_os.environ.get("DMTP_MASK_ROW_INIT_FROM", "")
+    with _rf_torch.no_grad():
+        _rf_row = target_parts.embed_tokens.weight[mask_token_id]
+        _rf_norm = float(_rf_row.float().norm())
+        if _rf_init_from:
+            if _rf_norm < 0.05:
+                _rf_src = target_parts.embed_tokens.weight[int(_rf_init_from)]
+                _rf_row.copy_(_rf_src)
+                _rf_log.info("[rundfix] mask-row id=%d revived from id=%d (norm %.4f -> %.4f)",
+                             mask_token_id, int(_rf_init_from), _rf_norm,
+                             float(_rf_src.float().norm()))
+            else:
+                _rf_log.info("[rundfix] mask-row id=%d already live (norm %.4f), keeping",
+                             mask_token_id, _rf_norm)
+            target_parts.embed_tokens.weight.requires_grad_(True)
+            def _rundfix_mask_row_grad(grad, _mid=int(mask_token_id)):
+                masked = _rf_torch.zeros_like(grad)
+                masked[_mid] = grad[_mid]
+                return masked
+            target_parts.embed_tokens.weight.register_hook(_rundfix_mask_row_grad)
+        elif _rf_norm < 0.05:
+            _rf_log.warning("[rundfix] mask-row id=%d is dead (norm %.4f); set DMTP_MASK_ROW_INIT_FROM to revive",
+                            mask_token_id, _rf_norm)
+    _rf_cond = getattr(draft_model, "mtp_prefix_conditioner", None)
+    _rf_down_w = getattr(getattr(_rf_cond, "down", None), "weight", None)
+    if _rf_down_w is not None and float(_rf_down_w.abs().sum()) == 0.0:
+        _rf_torch.nn.init.normal_(_rf_down_w, std=0.02)
+        _rf_log.info("[rundfix] conditioner.down re-init ~N(0,0.02^2) saddle escape; up stays zero")
     common = {
         "draft_model": draft_model,
         "target_lm_head": target_parts.lm_head,
