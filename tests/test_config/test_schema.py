@@ -112,9 +112,9 @@ class ConfigSchemaTest(unittest.TestCase):
             with self.subTest(policy=policy):
                 payload = _online_payload("dflash")
                 payload["training"].update(batch_size=2, accumulation_steps=2)
-                payload["deployment"]["disaggregated"][
-                    "consumer_state_dir"
-                ] = "/tmp/consumer-state"
+                payload["deployment"]["disaggregated"]["consumer_state_dir"] = (
+                    "/tmp/consumer-state"
+                )
                 payload["deployment"]["trainer"] = {
                     "nnodes": 4,
                     "nproc_per_node": 8,
@@ -807,8 +807,8 @@ class ConfigSchemaTest(unittest.TestCase):
         online_usp["training"].update(
             {"attention_backend": "usp", "sp_ulysses_size": 2}
         )
-        with self.assertRaisesRegex(ValidationError, "offline features"):
-            Config.model_validate(online_usp)
+        online = Config.model_validate(online_usp)
+        online.validate_world_size(2)
         with self.assertRaisesRegex(ValidationError, "attention_backend=usp"):
             Config.model_validate(
                 {
